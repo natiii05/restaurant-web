@@ -231,6 +231,36 @@ export default function App() {
     toast(`Items added to order ${orderId} 🚀`, "success");
   }, [menu, stock, pushNotif, toast]);
 
+  const removeItemFromOrder = useCallback((orderId, itemIndex) => {
+    setOrders(o => o.map(ord => {
+      if (ord.id !== orderId) return ord;
+      const removedItem = ord.items[itemIndex];
+      if (!removedItem) return ord;
+      const mi = menu.find(m => m.id === removedItem.menuItemId);
+      if (mi) {
+        mi.ingredients.forEach(ing => {
+          setStock(s => s.map(si => si.id === ing.stockId
+            ? { ...si, qty: si.qty + ing.qty * removedItem.qty }
+            : si
+          ));
+        });
+      }
+      const newItems = ord.items.filter((_, i) => i !== itemIndex);
+      const newTotal = newItems.reduce((s, i) => s + i.price * i.qty, 0);
+      return { ...ord, items: newItems, total: newTotal, updatedAt: new Date() };
+    }));
+    pushNotif("kitchen", `🗑️ Item removed from order ${orderId}`, "info");
+    toast("Item removed ✓", "info");
+  }, [menu, pushNotif, toast]);
+
+  const updateOrderNotes = useCallback((orderId, notes) => {
+    setOrders(o => o.map(ord => ord.id === orderId
+      ? { ...ord, notes, updatedAt: new Date() }
+      : ord
+    ));
+    toast("Notes updated ✓", "success");
+  }, [toast]);
+
   const myNotifs = notifications.filter(n => n.role === role);
   const unreadCount = myNotifs.length;
   const lowStock = stock.filter(s => s.qty <= s.minQty);
@@ -244,7 +274,7 @@ export default function App() {
       unreadCount={unreadCount} lowStockCount={lowStock.length} orderCount={orders.length}
       toasts={toasts}
     >
-      {role === "server"  && <ServerView  menu={menu} orders={orders} tables={tables} stock={stock} onPlaceOrder={placeOrder} onAddItems={addItemsToOrder} onUpdateStatus={updateOrderStatus} onUpdateTable={updateTable} notifications={myNotifs} onClearNotifs={() => setNotifications(n => n.filter(x => x.role !== "server"))} />}
+      {role === "server"  && <ServerView  menu={menu} orders={orders} tables={tables} stock={stock} onPlaceOrder={placeOrder} onAddItems={addItemsToOrder} onRemoveItem={removeItemFromOrder} onUpdateNotes={updateOrderNotes} onUpdateStatus={updateOrderStatus} onUpdateTable={updateTable} notifications={myNotifs} onClearNotifs={() => setNotifications(n => n.filter(x => x.role !== "server"))} />}
       {role === "kitchen" && <KitchenView orders={orders} onUpdateItem={updateItemStatus} onUpdateOrder={updateOrderStatus} notifications={myNotifs} onClearNotifs={() => setNotifications(n => n.filter(x => x.role !== "kitchen"))} stock={stock} menu={menu} />}
       {role === "cashier" && <CashierView orders={orders} completedOrders={completedOrders} onClose={closeOrder} />}
       {role === "stock"   && <StockView   stock={stock} menu={menu} orders={completedOrders} onRestock={restockItem} onAddMenu={addMenuItem} onRemoveMenu={removeMenuItem} lowStock={lowStock} />}
@@ -651,16 +681,18 @@ function StatCard({ label, value, color }) {
 }
 
 // ─── SERVER VIEW ──────────────────────────────────────────────────────────────
-function ServerView({ menu, orders, tables, stock, onPlaceOrder, onAddItems, onUpdateStatus, onUpdateTable, notifications, onClearNotifs }) {
+function ServerView({ menu, orders, tables, stock, onPlaceOrder, onAddItems, onRemoveItem, onUpdateNotes, onUpdateStatus, onUpdateTable, notifications, onClearNotifs }) {
   const [tab, setTab]               = useState("tables");
   const [orderType, setOrderType]   = useState("dine-in");
   const [selectedTable, setSelectedTable] = useState(null);
-  const [addToOrderId, setAddToOrderId]   = useState(null); // null = new order, id = add to existing
+  const [addToOrderId, setAddToOrderId]   = useState(null);
   const [customerName, setCustomerName]   = useState("");
   const [cart, setCart]             = useState([]);
   const [catFilter, setCatFilter]   = useState("All");
   const [orderNotes, setOrderNotes] = useState("");
   const [bookingModal, setBookingModal] = useState(null);
+  const [editingNotesId, setEditingNotesId] = useState(null);
+  const [editNotesText, setEditNotesText]   = useState("");
 
   const categories = ["All", ...Array.from(new Set(menu.map(m => m.category)))];
   const filtered   = catFilter === "All" ? menu : menu.filter(m => m.category === catFilter);
@@ -670,9 +702,10 @@ function ServerView({ menu, orders, tables, stock, onPlaceOrder, onAddItems, onU
   const addToCart = item => setCart(c => {
     const ex = c.find(x => x.menuItemId === item.id);
     if (ex) return c.map(x => x.menuItemId === item.id ? { ...x, qty: x.qty + 1 } : x);
-    return [...c, { menuItemId: item.id, name: item.name, price: item.price, qty: 1, emoji: item.emoji }];
+    return [...c, { menuItemId: item.id, name: item.name, price: item.price, qty: 1, emoji: item.emoji, seat: "" }];
   });
-  const setQty = (id, qty) => qty <= 0 ? setCart(c => c.filter(x => x.menuItemId !== id)) : setCart(c => c.map(x => x.menuItemId === id ? { ...x, qty } : x));
+  const setQty  = (id, qty) => qty <= 0 ? setCart(c => c.filter(x => x.menuItemId !== id)) : setCart(c => c.map(x => x.menuItemId === id ? { ...x, qty } : x));
+  const setSeat = (id, seat) => setCart(c => c.map(x => x.menuItemId === id ? { ...x, seat } : x));
 
   const startAddToOrder = (orderId, tableId) => {
     setAddToOrderId(orderId);
@@ -830,6 +863,14 @@ function ServerView({ menu, orders, tables, stock, onPlaceOrder, onAddItems, onU
                         <p className="text-sm font-semibold truncate">{item.name}</p>
                         <p className="text-xs text-primary font-bold">${(item.price * item.qty).toFixed(2)}</p>
                       </div>
+                      <select
+                        className="text-xs border rounded px-1 py-0.5 bg-background w-14"
+                        value={item.seat || ""}
+                        onChange={e => setSeat(item.menuItemId, e.target.value)}
+                        title="Assign to seat">
+                        <option value="">seat</option>
+                        {[1,2,3,4,5,6,7,8].map(s => <option key={s} value={s}>#{s}</option>)}
+                      </select>
                       <div className="flex items-center gap-1">
                         <Button variant="outline" size="icon" className="w-6 h-6" onClick={() => setQty(item.menuItemId, item.qty - 1)}><Minus className="w-3 h-3"/></Button>
                         <span className="text-sm font-bold w-5 text-center">{item.qty}</span>
@@ -855,15 +896,120 @@ function ServerView({ menu, orders, tables, stock, onPlaceOrder, onAddItems, onU
       <TabsContent value="track">
         <div className="space-y-3">
           {myOrders.length === 0 && <p className="text-muted-foreground text-center py-12">No active orders</p>}
-          {myOrders.map(ord => (
-            <OrderCard key={ord.id} order={ord}>
-              {ord.status === "ready" && (
-                <Button size="sm" className="bg-green-600 hover:bg-green-700" onClick={() => onUpdateStatus(ord.id, "served")}>
-                  <CheckCircle className="w-4 h-4 mr-1"/>Mark Served
-                </Button>
-              )}
-            </OrderCard>
-          ))}
+          {myOrders.map(ord => {
+            const bySeat = ord.items.reduce((acc, it) => {
+              const key = it.seat ? `Seat #${it.seat}` : "Unassigned";
+              if (!acc[key]) acc[key] = [];
+              acc[key].push(it);
+              return acc;
+            }, {});
+            const isEditingNotes = editingNotesId === ord.id;
+            const hasSeatInfo = ord.items.some(it => it.seat);
+            return (
+              <Card key={ord.id} className={`${ord.status === "ready" ? "border-green-500/40 bg-green-500/5" : ord.status === "preparing" ? "border-amber-500/30" : ""}`}>
+                <CardContent className="pt-4 space-y-3">
+                  {/* Header */}
+                  <div className="flex items-start justify-between flex-wrap gap-2">
+                    <div className="flex items-center gap-2 flex-wrap">
+                      <span className="font-mono font-extrabold">{ord.id}</span>
+                      <span className="text-muted-foreground text-sm">{ord.label}</span>
+                      <Badge variant="outline" className="text-xs capitalize">{ord.type}</Badge>
+                    </div>
+                    <div className="flex items-center gap-2">
+                      <StatusBadge status={ord.status}/>
+                      <span className="text-xs text-muted-foreground">{Math.floor((Date.now()-new Date(ord.placedAt))/60000)}m ago</span>
+                    </div>
+                  </div>
+
+                  {/* Items — grouped by seat if any assigned */}
+                  {hasSeatInfo ? (
+                    <div className="space-y-3">
+                      {Object.entries(bySeat).map(([seatKey, items]) => (
+                        <div key={seatKey} className="rounded-lg border bg-muted/40 overflow-hidden">
+                          <div className="bg-muted px-3 py-1.5 text-xs font-bold text-muted-foreground flex items-center gap-1">
+                            {seatKey === "Unassigned" ? "🪑 No seat assigned" : `🪑 ${seatKey}`}
+                          </div>
+                          {items.map((it, globalIdx) => {
+                            const realIdx = ord.items.findIndex((x, i) => x === it);
+                            return (
+                              <div key={realIdx} className="flex items-center justify-between px-3 py-2 border-t first:border-t-0">
+                                <span className="text-sm">{it.emoji} <span className="font-semibold">{it.qty}×</span> {it.name}</span>
+                                <div className="flex items-center gap-2">
+                                  <span className="text-xs text-primary font-bold">${(it.price*it.qty).toFixed(2)}</span>
+                                  {["pending","preparing"].includes(ord.status) && (
+                                    <Button size="icon" variant="ghost" className="w-6 h-6 text-destructive hover:text-destructive" onClick={() => onRemoveItem(ord.id, realIdx)}>
+                                      <Trash2 className="w-3 h-3"/>
+                                    </Button>
+                                  )}
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      ))}
+                    </div>
+                  ) : (
+                    <div className="space-y-1">
+                      {ord.items.map((it, idx) => (
+                        <div key={idx} className="flex items-center justify-between py-1.5 border-b last:border-0">
+                          <span className="text-sm">{it.emoji} <span className="font-semibold">{it.qty}×</span> {it.name}</span>
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs text-primary font-bold">${(it.price*it.qty).toFixed(2)}</span>
+                            {["pending","preparing"].includes(ord.status) && (
+                              <Button size="icon" variant="ghost" className="w-6 h-6 text-destructive hover:text-destructive" onClick={() => onRemoveItem(ord.id, idx)}>
+                                <Trash2 className="w-3 h-3"/>
+                              </Button>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Notes section */}
+                  <div className="rounded-lg bg-muted/50 px-3 py-2">
+                    {isEditingNotes ? (
+                      <div className="space-y-2">
+                        <textarea
+                          className="w-full text-xs rounded border bg-background p-2 resize-none"
+                          rows={2}
+                          placeholder="Order notes / special requests..."
+                          value={editNotesText}
+                          onChange={e => setEditNotesText(e.target.value)}
+                        />
+                        <div className="flex gap-2">
+                          <Button size="sm" className="flex-1" onClick={() => { onUpdateNotes(ord.id, editNotesText); setEditingNotesId(null); }}>
+                            Save Notes
+                          </Button>
+                          <Button size="sm" variant="outline" onClick={() => setEditingNotesId(null)}>Cancel</Button>
+                        </div>
+                      </div>
+                    ) : (
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="text-xs text-muted-foreground flex-1">
+                          {ord.notes ? `📝 ${ord.notes}` : <span className="italic opacity-60">No notes</span>}
+                        </p>
+                        <Button size="sm" variant="ghost" className="text-xs h-6 px-2"
+                          onClick={() => { setEditingNotesId(ord.id); setEditNotesText(ord.notes || ""); }}>
+                          ✏️ {ord.notes ? "Edit" : "Add note"}
+                        </Button>
+                      </div>
+                    )}
+                  </div>
+
+                  {/* Total + action */}
+                  <div className="flex items-center justify-between">
+                    <span className="font-extrabold text-primary">${ord.total.toFixed(2)}</span>
+                    {ord.status === "ready" && (
+                      <Button size="sm" className="bg-green-600 hover:bg-green-700" onClick={() => onUpdateStatus(ord.id, "served")}>
+                        <CheckCircle className="w-4 h-4 mr-1"/>Mark Served
+                      </Button>
+                    )}
+                  </div>
+                </CardContent>
+              </Card>
+            );
+          })}
         </div>
       </TabsContent>
 
